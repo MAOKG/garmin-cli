@@ -119,7 +119,7 @@ async function refreshTokens(
     throw tokenExpiredError();
   }
 
-  const response = await fetchImpl(DI_TOKEN_URL, {
+  const response = await fetchAuthService(fetchImpl, DI_TOKEN_URL, {
     method: 'POST',
     headers: createDiHeaders(clientId),
     body: new URLSearchParams({
@@ -130,6 +130,7 @@ async function refreshTokens(
   });
 
   if (!response.ok) {
+    throwForAuthServiceStatus(response);
     throw tokenExpiredError();
   }
 
@@ -157,27 +158,23 @@ async function login(
   }
 
   const cookieFetch = createCookieFetch(options.fetch);
-  const loginResponse = await cookieFetch(createSsoUrl('/mobile/api/login'), {
-    method: 'POST',
-    headers: createLoginHeaders(),
-    body: JSON.stringify({
-      username: credentials.email,
-      password: credentials.password,
-      rememberMe: true,
-      captchaToken: ''
-    })
-  });
-
-  if (loginResponse.status === 429) {
-    throw new AppError({
-      code: 'GARMIN_RATE_LIMITED',
-      message: 'Garmin login is rate limited.',
-      retryable: true,
-      hint: 'Wait before trying again, then rerun authentication.'
-    });
-  }
+  const loginResponse = await fetchAuthService(
+    cookieFetch,
+    createSsoUrl('/mobile/api/login'),
+    {
+      method: 'POST',
+      headers: createLoginHeaders(),
+      body: JSON.stringify({
+        username: credentials.email,
+        password: credentials.password,
+        rememberMe: true,
+        captchaToken: ''
+      })
+    }
+  );
 
   if (!loginResponse.ok) {
+    throwForAuthServiceStatus(loginResponse);
     throw authFailedError(true);
   }
 
@@ -224,7 +221,8 @@ async function loginWithMfa(
     });
   }
 
-  const response = await cookieFetch(
+  const response = await fetchAuthService(
+    cookieFetch,
     createSsoUrl('/mobile/api/mfa/verifyCode'),
     {
       method: 'POST',
@@ -240,6 +238,7 @@ async function loginWithMfa(
   );
 
   if (!response.ok) {
+    throwForAuthServiceStatus(response);
     throw authFailedError(true);
   }
 
@@ -261,7 +260,7 @@ async function exchangeServiceTicket(
   serviceTicket: string
 ): Promise<StoredTokens> {
   for (const clientId of DI_CLIENT_IDS) {
-    const response = await fetchImpl(DI_TOKEN_URL, {
+    const response = await fetchAuthService(fetchImpl, DI_TOKEN_URL, {
       method: 'POST',
       headers: createDiHeaders(clientId),
       body: new URLSearchParams({
@@ -272,16 +271,19 @@ async function exchangeServiceTicket(
       })
     });
 
-    if (response.ok) {
-      const body = await tryReadJsonResponse(response);
-      const accessToken = getNonEmptyString(body, 'access_token');
-      if (accessToken !== undefined) {
-        return withOptionalRefreshToken({
-          accessToken,
-          refreshToken: getNonEmptyString(body, 'refresh_token'),
-          clientId
-        });
-      }
+    if (!response.ok) {
+      throwForAuthServiceStatus(response);
+      continue;
+    }
+
+    const body = await tryReadJsonResponse(response);
+    const accessToken = getNonEmptyString(body, 'access_token');
+    if (accessToken !== undefined) {
+      return withOptionalRefreshToken({
+        accessToken,
+        refreshToken: getNonEmptyString(body, 'refresh_token'),
+        clientId
+      });
     }
   }
 
@@ -320,6 +322,32 @@ function createNativeGarminHeaders(): Record<string, string> {
     'X-Garmin-Client-Platform': 'Android',
     'X-Lang': 'en'
   };
+}
+
+async function fetchAuthService(
+  fetchImpl: typeof fetch,
+  input: Parameters<typeof fetch>[0],
+  init: Parameters<typeof fetch>[1]
+): Promise<Response> {
+  try {
+    return await fetchImpl(input, init);
+  } catch (error) {
+    if (error instanceof AppError) {
+      throw error;
+    }
+
+    throw networkError(error);
+  }
+}
+
+function throwForAuthServiceStatus(response: Response): void {
+  if (response.status === 429) {
+    throw rateLimitedError();
+  }
+
+  if (response.status >= 500) {
+    throw unavailableError();
+  }
 }
 
 async function readJsonResponse(
@@ -403,6 +431,34 @@ function tokenExpiredError(cause?: unknown): AppError {
     retryable: true,
     hint: 'Provide Garmin credentials or run authentication interactively.',
     cause
+  });
+}
+
+function networkError(cause: unknown): AppError {
+  return new AppError({
+    code: 'NETWORK_ERROR',
+    message: 'Network error while contacting Garmin authentication service.',
+    retryable: true,
+    hint: 'Check your network connection and try again.',
+    cause
+  });
+}
+
+function rateLimitedError(): AppError {
+  return new AppError({
+    code: 'GARMIN_RATE_LIMITED',
+    message: 'Garmin authentication service is rate limited.',
+    retryable: true,
+    hint: 'Wait before trying Garmin authentication again.'
+  });
+}
+
+function unavailableError(): AppError {
+  return new AppError({
+    code: 'GARMIN_UNAVAILABLE',
+    message: 'Garmin authentication service is temporarily unavailable.',
+    retryable: true,
+    hint: 'Try again after Garmin service availability recovers.'
   });
 }
 
