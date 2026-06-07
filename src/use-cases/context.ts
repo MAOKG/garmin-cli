@@ -20,7 +20,7 @@ export type GarminClient = {
 
 type GarminUseCasesInput = {
   client: GarminClient;
-  now?: Date;
+  now?: () => Date;
 };
 
 type TodayContext = {
@@ -60,7 +60,7 @@ export function createGarminUseCases(input: GarminUseCasesInput): {
   const { client } = input;
 
   function localToday(): Date {
-    return input.now ?? new Date();
+    return input.now?.() ?? new Date();
   }
 
   return {

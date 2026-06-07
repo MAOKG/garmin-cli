@@ -64,7 +64,7 @@ describe('Garmin use-case contexts', () => {
     });
     const useCases = createGarminUseCases({
       client,
-      now: new Date(2026, 5, 7, 9, 15)
+      now: () => new Date(2026, 5, 7, 9, 15)
     });
 
     const context = await useCases.getTodayContext();
@@ -126,7 +126,7 @@ describe('Garmin use-case contexts', () => {
     });
     const useCases = createGarminUseCases({
       client,
-      now: new Date(2026, 5, 7, 9, 15)
+      now: () => new Date(2026, 5, 7, 9, 15)
     });
 
     const context = await useCases.getTodayContext();
@@ -156,7 +156,7 @@ describe('Garmin use-case contexts', () => {
     });
     const useCases = createGarminUseCases({
       client,
-      now: new Date(2026, 5, 7, 9, 15)
+      now: () => new Date(2026, 5, 7, 9, 15)
     });
 
     const context = await useCases.getWeekContext();
