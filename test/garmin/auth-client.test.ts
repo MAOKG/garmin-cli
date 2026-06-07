@@ -259,7 +259,9 @@ describe('Garmin auth client', () => {
             responseStatus: {
               type: 'MFA_REQUIRED'
             },
-            mfaMethod: 'EMAIL'
+            customerMfaInfo: {
+              mfaLastMethodUsed: 'email'
+            }
           },
           {
             headers: {
@@ -306,11 +308,63 @@ describe('Garmin auth client', () => {
 
     const mfaBody = readJsonBody(fetchMock.calls[1]?.init);
     expect(mfaBody).toEqual({
-      mfaMethod: 'EMAIL',
+      mfaMethod: 'email',
       mfaVerificationCode: '123456',
       rememberMyBrowser: true,
       reconsentList: [],
       mfaSetup: false
+    });
+  });
+
+  it('defaults the MFA method to email when Garmin omits MFA metadata', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url, _init, callIndex) => {
+      if (callIndex === 0) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'MFA_REQUIRED'
+          }
+        });
+      }
+
+      if (callIndex === 1) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/mfa/verifyCode?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'SUCCESSFUL'
+          },
+          serviceTicketId: 'default-mfa-ticket'
+        });
+      }
+
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: 'default-mfa-access',
+        refresh_token: 'default-mfa-refresh'
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        }),
+      mfaProvider: () => Promise.resolve('654321')
+    });
+
+    await expect(authClient.getValidTokens()).resolves.toEqual({
+      accessToken: 'default-mfa-access',
+      refreshToken: 'default-mfa-refresh',
+      clientId: 'GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2'
+    });
+
+    const mfaBody = readJsonBody(fetchMock.calls[1]?.init);
+    expect(mfaBody).toMatchObject({
+      mfaMethod: 'email',
+      mfaVerificationCode: '654321'
     });
   });
 

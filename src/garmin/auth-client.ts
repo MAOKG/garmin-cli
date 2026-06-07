@@ -42,7 +42,9 @@ type GarminLoginResponse = {
     type?: string;
   };
   serviceTicketId?: string;
-  mfaMethod?: string;
+  customerMfaInfo?: {
+    mfaLastMethodUsed?: string;
+  };
 };
 
 type DiTokenResponse = {
@@ -179,7 +181,11 @@ async function login(
   }
 
   if (statusType === 'MFA_REQUIRED') {
-    return loginWithMfa(options, cookieFetch, loginBody.mfaMethod);
+    return loginWithMfa(
+      options,
+      cookieFetch,
+      loginBody.customerMfaInfo?.mfaLastMethodUsed ?? 'email'
+    );
   }
 
   if (statusType === 'INVALID_USERNAME_PASSWORD') {
@@ -192,7 +198,7 @@ async function login(
 async function loginWithMfa(
   options: GarminAuthClientOptions,
   cookieFetch: typeof fetch,
-  mfaMethod: string | undefined
+  mfaMethod: string
 ): Promise<StoredTokens> {
   const code = await options.mfaProvider?.();
   if (code === undefined || code === '') {
@@ -210,7 +216,7 @@ async function loginWithMfa(
       method: 'POST',
       headers: createLoginHeaders(),
       body: JSON.stringify({
-        mfaMethod: mfaMethod ?? '',
+        mfaMethod,
         mfaVerificationCode: code,
         rememberMyBrowser: true,
         reconsentList: [],
