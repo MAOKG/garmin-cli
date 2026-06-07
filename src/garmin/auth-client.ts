@@ -47,10 +47,7 @@ type GarminLoginResponse = {
   };
 };
 
-type DiTokenResponse = {
-  access_token?: string;
-  refresh_token?: string;
-};
+type JsonErrorCode = 'AUTH_FAILED' | 'AUTH_TOKEN_EXPIRED';
 
 const LOGIN_QUERY_PARAMS = {
   clientId: IOS_SSO_CLIENT_ID,
@@ -79,9 +76,17 @@ export function createGarminAuthClient(
           return stored;
         }
 
-        const refreshed = await refreshTokens(options.fetch, stored);
-        await options.tokenStore.write(refreshed);
-        return refreshed;
+        try {
+          const refreshed = await refreshTokens(options.fetch, stored);
+          await options.tokenStore.write(refreshed);
+          return refreshed;
+        } catch (error) {
+          if (isAppErrorCode(error, 'AUTH_TOKEN_EXPIRED')) {
+            return loginAndStore('AUTH_TOKEN_EXPIRED');
+          }
+
+          throw error;
+        }
       }
 
       return loginAndStore('AUTH_MISSING_CREDENTIALS');
@@ -128,14 +133,16 @@ async function refreshTokens(
     throw tokenExpiredError();
   }
 
-  const body = (await response.json()) as DiTokenResponse;
-  if (body.access_token === undefined) {
+  const body = await readJsonResponse(response, 'AUTH_TOKEN_EXPIRED');
+  const accessToken = getNonEmptyString(body, 'access_token');
+  if (accessToken === undefined) {
     throw tokenExpiredError();
   }
+  const refreshToken = getNonEmptyString(body, 'refresh_token');
 
   return withOptionalRefreshToken({
-    accessToken: body.access_token,
-    refreshToken: body.refresh_token ?? tokens.refreshToken,
+    accessToken,
+    refreshToken: refreshToken ?? tokens.refreshToken,
     clientId
   });
 }
@@ -174,17 +181,24 @@ async function login(
     throw authFailedError(true);
   }
 
-  const loginBody = (await loginResponse.json()) as GarminLoginResponse;
-  const statusType = loginBody.responseStatus?.type;
-  if (statusType === 'SUCCESSFUL' && loginBody.serviceTicketId !== undefined) {
-    return exchangeServiceTicket(options.fetch, loginBody.serviceTicketId);
+  const loginBody = readGarminLoginResponse(
+    await readJsonResponse(loginResponse, 'AUTH_FAILED')
+  );
+  const statusType = getResponseStatusType(loginBody);
+  if (statusType === 'SUCCESSFUL') {
+    const serviceTicketId = getNonEmptyString(loginBody, 'serviceTicketId');
+    if (serviceTicketId !== undefined) {
+      return exchangeServiceTicket(options.fetch, serviceTicketId);
+    }
+
+    throw authFailedError(true);
   }
 
   if (statusType === 'MFA_REQUIRED') {
     return loginWithMfa(
       options,
       cookieFetch,
-      loginBody.customerMfaInfo?.mfaLastMethodUsed ?? 'email'
+      getMfaLastMethodUsed(loginBody) ?? 'email'
     );
   }
 
@@ -229,12 +243,14 @@ async function loginWithMfa(
     throw authFailedError(true);
   }
 
-  const body = (await response.json()) as GarminLoginResponse;
-  if (
-    body.responseStatus?.type === 'SUCCESSFUL' &&
-    body.serviceTicketId !== undefined
-  ) {
-    return exchangeServiceTicket(options.fetch, body.serviceTicketId);
+  const body = readGarminLoginResponse(
+    await readJsonResponse(response, 'AUTH_FAILED')
+  );
+  if (getResponseStatusType(body) === 'SUCCESSFUL') {
+    const serviceTicketId = getNonEmptyString(body, 'serviceTicketId');
+    if (serviceTicketId !== undefined) {
+      return exchangeServiceTicket(options.fetch, serviceTicketId);
+    }
   }
 
   throw authFailedError(true);
@@ -257,11 +273,12 @@ async function exchangeServiceTicket(
     });
 
     if (response.ok) {
-      const body = (await response.json()) as DiTokenResponse;
-      if (body.access_token !== undefined) {
+      const body = await tryReadJsonResponse(response);
+      const accessToken = getNonEmptyString(body, 'access_token');
+      if (accessToken !== undefined) {
         return withOptionalRefreshToken({
-          accessToken: body.access_token,
-          refreshToken: body.refresh_token,
+          accessToken,
+          refreshToken: getNonEmptyString(body, 'refresh_token'),
           clientId
         });
       }
@@ -305,6 +322,65 @@ function createNativeGarminHeaders(): Record<string, string> {
   };
 }
 
+async function readJsonResponse(
+  response: Response,
+  errorCode: JsonErrorCode
+): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    throw errorCode === 'AUTH_TOKEN_EXPIRED'
+      ? tokenExpiredError(error)
+      : authFailedError(true, error);
+  }
+}
+
+async function tryReadJsonResponse(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return undefined;
+  }
+}
+
+function readGarminLoginResponse(value: unknown): GarminLoginResponse {
+  if (!isRecord(value)) {
+    throw authFailedError(true);
+  }
+
+  return value;
+}
+
+function getResponseStatusType(value: GarminLoginResponse): string | undefined {
+  const responseStatus = value.responseStatus;
+  if (!isRecord(responseStatus)) {
+    return undefined;
+  }
+
+  return getNonEmptyString(responseStatus, 'type');
+}
+
+function getMfaLastMethodUsed(value: GarminLoginResponse): string | undefined {
+  if (!isRecord(value.customerMfaInfo)) {
+    return undefined;
+  }
+
+  return getNonEmptyString(value.customerMfaInfo, 'mfaLastMethodUsed');
+}
+
+function getNonEmptyString(value: unknown, key: string): string | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const field = value[key];
+  return typeof field === 'string' && field !== '' ? field : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function missingCredentialsError(
   code: 'AUTH_MISSING_CREDENTIALS' | 'AUTH_TOKEN_EXPIRED'
 ): AppError {
@@ -320,23 +396,25 @@ function missingCredentialsError(
   });
 }
 
-function tokenExpiredError(): AppError {
+function tokenExpiredError(cause?: unknown): AppError {
   return new AppError({
     code: 'AUTH_TOKEN_EXPIRED',
     message: 'Garmin refresh token is missing, expired, or invalid.',
     retryable: true,
-    hint: 'Provide Garmin credentials or run authentication interactively.'
+    hint: 'Provide Garmin credentials or run authentication interactively.',
+    cause
   });
 }
 
-function authFailedError(retryable: boolean): AppError {
+function authFailedError(retryable: boolean, cause?: unknown): AppError {
   return new AppError({
     code: 'AUTH_FAILED',
     message: 'Garmin authentication failed.',
     retryable,
     hint: retryable
       ? 'Try again, or run authentication interactively if Garmin requires additional verification.'
-      : 'Check the Garmin email and password, then try again.'
+      : 'Check the Garmin email and password, then try again.',
+    cause
   });
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGarminAuthClient } from '../../src/garmin/auth-client.js';
 import {
+  DI_CLIENT_IDS,
   DI_GRANT_TYPE,
   DI_TOKEN_URL,
   IOS_SERVICE_URL,
@@ -75,6 +76,16 @@ function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
     ...init,
     headers
+  });
+}
+
+function malformedJsonResponse(init?: ResponseInit): Response {
+  return new Response('{', {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...init?.headers
+    }
   });
 }
 
@@ -247,6 +258,360 @@ describe('Garmin auth client', () => {
       refreshToken: 'login-refresh',
       clientId: 'GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2'
     });
+  });
+
+  it('falls back to full login when refresh after unauthorized returns malformed JSON', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url, _init, callIndex) => {
+      if (callIndex === 0) {
+        expect(url).toBe(DI_TOKEN_URL);
+        return malformedJsonResponse();
+      }
+
+      if (callIndex === 1) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'SUCCESSFUL'
+          },
+          serviceTicketId: 'service-ticket-after-malformed-refresh'
+        });
+      }
+
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: 'login-after-malformed-refresh-access',
+        refresh_token: 'login-after-malformed-refresh-refresh'
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(
+      authClient.refreshAfterUnauthorized({
+        accessToken: unsignedJwt({ client_id: 'expired-client' }),
+        refreshToken: 'expired-refresh'
+      })
+    ).resolves.toEqual({
+      accessToken: 'login-after-malformed-refresh-access',
+      refreshToken: 'login-after-malformed-refresh-refresh',
+      clientId: DI_CLIENT_IDS[0]
+    });
+    expect(tokenStore.written).toEqual([
+      {
+        accessToken: 'login-after-malformed-refresh-access',
+        refreshToken: 'login-after-malformed-refresh-refresh',
+        clientId: DI_CLIENT_IDS[0]
+      }
+    ]);
+  });
+
+  it('throws stable AUTH_FAILED when Garmin login returns malformed JSON', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url) => {
+      expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+      return malformedJsonResponse();
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(authClient.getValidTokens()).rejects.toMatchObject({
+      code: 'AUTH_FAILED',
+      retryable: true
+    } satisfies Partial<AppError>);
+    expect(tokenStore.written).toHaveLength(0);
+  });
+
+  it('throws stable AUTH_FAILED when Garmin login returns an invalid body shape', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url) => {
+      expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+      return jsonResponse(null);
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(authClient.getValidTokens()).rejects.toMatchObject({
+      code: 'AUTH_FAILED',
+      retryable: true
+    } satisfies Partial<AppError>);
+    expect(tokenStore.written).toHaveLength(0);
+  });
+
+  it('skips DI exchange clients that return empty or wrong-type access tokens', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url, _init, callIndex) => {
+      if (callIndex === 0) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'SUCCESSFUL'
+          },
+          serviceTicketId: 'service-ticket'
+        });
+      }
+
+      if (callIndex === 1) {
+        expect(url).toBe(DI_TOKEN_URL);
+        return jsonResponse({
+          access_token: '',
+          refresh_token: 'bad-refresh'
+        });
+      }
+
+      if (callIndex === 2) {
+        expect(url).toBe(DI_TOKEN_URL);
+        return jsonResponse({
+          access_token: 123,
+          refresh_token: 'bad-refresh'
+        });
+      }
+
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: 'second-good-access',
+        refresh_token: 'second-good-refresh'
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(authClient.getValidTokens()).resolves.toEqual({
+      accessToken: 'second-good-access',
+      refreshToken: 'second-good-refresh',
+      clientId: DI_CLIENT_IDS[2]
+    });
+    expect(fetchMock.calls).toHaveLength(4);
+  });
+
+  it('throws AUTH_FAILED when all DI exchange clients return invalid access tokens', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url, _init, callIndex) => {
+      if (callIndex === 0) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'SUCCESSFUL'
+          },
+          serviceTicketId: 'service-ticket'
+        });
+      }
+
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: callIndex % 2 === 0 ? 123 : '',
+        refresh_token: 'invalid-refresh'
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(authClient.getValidTokens()).rejects.toMatchObject({
+      code: 'AUTH_FAILED',
+      retryable: true
+    } satisfies Partial<AppError>);
+    expect(fetchMock.calls).toHaveLength(DI_CLIENT_IDS.length + 1);
+    expect(tokenStore.written).toHaveLength(0);
+  });
+
+  it('throws AUTH_TOKEN_EXPIRED and does not write when refresh returns an invalid access token', async () => {
+    const tokenStore = createMemoryTokenStore({
+      accessToken: unsignedJwt({ exp: 1780747200, client_id: 'stored-client' }),
+      refreshToken: 'old-refresh'
+    });
+    const fetchMock = createFetchMock((url) => {
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: '',
+        refresh_token: 'new-refresh'
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      now: () => new Date('2026-06-06T11:50:00.000Z')
+    });
+
+    await expect(authClient.getValidTokens()).rejects.toMatchObject({
+      code: 'AUTH_TOKEN_EXPIRED',
+      retryable: true
+    } satisfies Partial<AppError>);
+    expect(tokenStore.written).toHaveLength(0);
+  });
+
+  it('keeps the old refresh token when refresh returns an empty refresh token', async () => {
+    const tokenStore = createMemoryTokenStore({
+      accessToken: unsignedJwt({ exp: 1780747200, client_id: 'stored-client' }),
+      refreshToken: 'old-refresh'
+    });
+    const fetchMock = createFetchMock((url) => {
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: 'new-access',
+        refresh_token: ''
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      now: () => new Date('2026-06-06T11:50:00.000Z')
+    });
+
+    await expect(authClient.getValidTokens()).resolves.toEqual({
+      accessToken: 'new-access',
+      refreshToken: 'old-refresh',
+      clientId: 'stored-client'
+    });
+    expect(tokenStore.written).toEqual([
+      {
+        accessToken: 'new-access',
+        refreshToken: 'old-refresh',
+        clientId: 'stored-client'
+      }
+    ]);
+  });
+
+  it('omits DI exchange refresh tokens that are empty', async () => {
+    const tokenStore = createMemoryTokenStore();
+    const fetchMock = createFetchMock((url, _init, callIndex) => {
+      if (callIndex === 0) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'SUCCESSFUL'
+          },
+          serviceTicketId: 'service-ticket'
+        });
+      }
+
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: 'login-access',
+        refresh_token: ''
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(authClient.getValidTokens()).resolves.toEqual({
+      accessToken: 'login-access',
+      clientId: DI_CLIENT_IDS[0]
+    });
+    expect(tokenStore.written).toEqual([
+      {
+        accessToken: 'login-access',
+        clientId: DI_CLIENT_IDS[0]
+      }
+    ]);
+  });
+
+  it('falls back to full login when expiring stored tokens are missing refresh data and credentials are available', async () => {
+    const tokenStore = createMemoryTokenStore({
+      accessToken: unsignedJwt({ exp: 1780747200 })
+    });
+    const fetchMock = createFetchMock((url, _init, callIndex) => {
+      if (callIndex === 0) {
+        expect(url).toContain(`${SSO_BASE_URL}/mobile/api/login?`);
+        return jsonResponse({
+          responseStatus: {
+            type: 'SUCCESSFUL'
+          },
+          serviceTicketId: 'service-ticket'
+        });
+      }
+
+      expect(url).toBe(DI_TOKEN_URL);
+      return jsonResponse({
+        access_token: 'login-access',
+        refresh_token: 'login-refresh'
+      });
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      now: () => new Date('2026-06-06T11:50:00.000Z'),
+      credentialsProvider: () =>
+        Promise.resolve({
+          email: 'athlete@example.com',
+          password: 'secret'
+        })
+    });
+
+    await expect(authClient.getValidTokens()).resolves.toEqual({
+      accessToken: 'login-access',
+      refreshToken: 'login-refresh',
+      clientId: DI_CLIENT_IDS[0]
+    });
+    expect(tokenStore.written).toEqual([
+      {
+        accessToken: 'login-access',
+        refreshToken: 'login-refresh',
+        clientId: DI_CLIENT_IDS[0]
+      }
+    ]);
+  });
+
+  it('throws AUTH_TOKEN_EXPIRED when expiring stored tokens are missing refresh data and credentials are unavailable', async () => {
+    const tokenStore = createMemoryTokenStore({
+      accessToken: unsignedJwt({ exp: 1780747200 })
+    });
+    const fetchMock = createFetchMock(() => {
+      throw new Error('fetch should not be called');
+    });
+    const authClient = createGarminAuthClient({
+      tokenStore,
+      fetch: fetchMock,
+      now: () => new Date('2026-06-06T11:50:00.000Z')
+    });
+
+    await expect(authClient.getValidTokens()).rejects.toMatchObject({
+      code: 'AUTH_TOKEN_EXPIRED',
+      retryable: true
+    } satisfies Partial<AppError>);
+    expect(fetchMock.calls).toHaveLength(0);
+    expect(tokenStore.written).toHaveLength(0);
   });
 
   it('prompts for MFA and exchanges the returned service ticket', async () => {
