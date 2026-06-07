@@ -66,21 +66,8 @@ export function createGarminUseCases(input: GarminUseCasesInput): {
   return {
     async getTodayContext() {
       const date = formatDate(localToday());
-      const [
-        dailySummary,
-        sleep,
-        stress,
-        bodyBattery,
-        restingHeartRate,
-        hrv,
-        activities
-      ] = await Promise.allSettled([
+      const [dailySummary, activities] = await Promise.all([
         client.getDailySummary(date),
-        client.getSleep(date),
-        client.getStress(date),
-        client.getBodyBattery(date, date),
-        client.getRestingHeartRate(date),
-        client.getHrv(date),
         client.listActivities({
           start: 0,
           limit: 20,
@@ -88,19 +75,24 @@ export function createGarminUseCases(input: GarminUseCasesInput): {
           endDate: date
         })
       ]);
+      const [sleep, stress, bodyBattery, restingHeartRate, hrv] =
+        await Promise.allSettled([
+          client.getSleep(date),
+          client.getStress(date),
+          client.getBodyBattery(date, date),
+          client.getRestingHeartRate(date),
+          client.getHrv(date)
+        ]);
 
       return withoutUndefined({
         date,
-        dailySummary:
-          dailySummary.status === 'fulfilled'
-            ? normalizeDailySummary(dailySummary.value)
-            : undefined,
+        dailySummary: normalizeDailySummary(dailySummary),
         sleep: settledValue(sleep),
         stress: settledValue(stress),
         bodyBattery: settledValue(bodyBattery),
         restingHeartRate: settledValue(restingHeartRate),
         hrv: settledValue(hrv),
-        activities: normalizeActivityList(settledValue(activities))
+        activities: normalizeActivityList(activities)
       });
     },
 

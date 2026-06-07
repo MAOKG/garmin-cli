@@ -150,6 +150,44 @@ describe('Garmin use-case contexts', () => {
     });
   });
 
+  it('rejects today context with the original daily summary error', async () => {
+    const dailySummaryFailure = new Error('daily summary unavailable');
+    const client = createClient({
+      getDailySummary: vi.fn().mockRejectedValue(dailySummaryFailure),
+      getSleep: vi.fn().mockResolvedValue({}),
+      getStress: vi.fn().mockResolvedValue({}),
+      getBodyBattery: vi.fn().mockResolvedValue({}),
+      getRestingHeartRate: vi.fn().mockResolvedValue({}),
+      getHrv: vi.fn().mockResolvedValue({}),
+      listActivities: vi.fn().mockResolvedValue([rawActivity('123')])
+    });
+    const useCases = createGarminUseCases({
+      client,
+      now: () => new Date(2026, 5, 7, 9, 15)
+    });
+
+    await expect(useCases.getTodayContext()).rejects.toBe(dailySummaryFailure);
+  });
+
+  it('rejects today context with the original same-day activities error', async () => {
+    const activitiesFailure = new Error('activities unavailable');
+    const client = createClient({
+      getDailySummary: vi.fn().mockResolvedValue({ totalSteps: 1000 }),
+      getSleep: vi.fn().mockResolvedValue({}),
+      getStress: vi.fn().mockResolvedValue({}),
+      getBodyBattery: vi.fn().mockResolvedValue({}),
+      getRestingHeartRate: vi.fn().mockResolvedValue({}),
+      getHrv: vi.fn().mockResolvedValue({}),
+      listActivities: vi.fn().mockRejectedValue(activitiesFailure)
+    });
+    const useCases = createGarminUseCases({
+      client,
+      now: () => new Date(2026, 5, 7, 9, 15)
+    });
+
+    await expect(useCases.getTodayContext()).rejects.toBe(activitiesFailure);
+  });
+
   it('returns seven-day week context ending on local today', async () => {
     const client = createClient({
       listActivities: vi.fn().mockResolvedValue([rawActivity('789')])
