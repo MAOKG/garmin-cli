@@ -68,7 +68,7 @@ async function parseGarminResponse(response: Response): Promise<unknown> {
     throw httpStatusError(response.status);
   }
 
-  return response.json();
+  return readJsonResponse(response);
 }
 
 function createGarminUrl(
@@ -110,6 +110,25 @@ function unavailableError(): AppError {
     message: 'Garmin Connect API is temporarily unavailable.',
     retryable: true,
     hint: 'Try again after Garmin service availability recovers.'
+  });
+}
+
+async function readJsonResponse(response: Response): Promise<unknown> {
+  try {
+    const body: unknown = await response.json();
+    return body;
+  } catch (error) {
+    throw dataUnavailableError(error);
+  }
+}
+
+function dataUnavailableError(cause: unknown): AppError {
+  return new AppError({
+    code: 'DATA_UNAVAILABLE',
+    message: 'Garmin returned an unreadable JSON response.',
+    retryable: true,
+    hint: 'Try again later, or check whether Garmin Connect changed its response format.',
+    cause
   });
 }
 
