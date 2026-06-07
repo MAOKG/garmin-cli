@@ -178,4 +178,30 @@ describe('Garmin client endpoints', () => {
       }
     );
   });
+
+  it('throws retryable DATA_UNAVAILABLE when provided displayName is empty', async () => {
+    const get = vi.fn().mockResolvedValue({});
+    const client = createGarminClient({ http: { get }, displayName: '' });
+
+    await expect(client.getDailySummary('2026-06-06')).rejects.toSatisfy(
+      (error: unknown) => {
+        const appError = expectAppError(error, 'DATA_UNAVAILABLE');
+        expect(appError.message).toContain('displayName');
+        return true;
+      }
+    );
+  });
+
+  it('throws retryable DATA_UNAVAILABLE when social profile displayName is empty', async () => {
+    const get = vi.fn().mockResolvedValue({ displayName: '' });
+    const client = createGarminClient({ http: { get } });
+
+    await expect(client.getDisplayName()).rejects.toSatisfy(
+      (error: unknown) => {
+        const appError = expectAppError(error, 'DATA_UNAVAILABLE');
+        expect(appError.message).toContain('displayName');
+        return true;
+      }
+    );
+  });
 });

@@ -35,6 +35,10 @@ export function createGarminClient(input: GarminClientInput): GarminClient {
 
   async function getDisplayName(): Promise<string> {
     if (displayName !== undefined) {
+      if (!isUsableDisplayName(displayName)) {
+        throw dataUnavailableDisplayNameError();
+      }
+
       return displayName;
     }
 
@@ -43,12 +47,7 @@ export function createGarminClient(input: GarminClientInput): GarminClient {
     );
 
     if (!hasDisplayName(socialProfile)) {
-      throw new AppError({
-        code: 'DATA_UNAVAILABLE',
-        message: 'Garmin social profile did not include a displayName.',
-        retryable: true,
-        hint: 'Try again later, or check whether Garmin Connect changed its social profile response format.'
-      });
+      throw dataUnavailableDisplayNameError();
     }
 
     displayName = socialProfile.displayName;
@@ -136,8 +135,21 @@ function hasDisplayName(value: unknown): value is { displayName: string } {
     typeof value === 'object' &&
     value !== null &&
     'displayName' in value &&
-    typeof value.displayName === 'string'
+    isUsableDisplayName(value.displayName)
   );
+}
+
+function isUsableDisplayName(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function dataUnavailableDisplayNameError(): AppError {
+  return new AppError({
+    code: 'DATA_UNAVAILABLE',
+    message: 'Garmin social profile did not include a usable displayName.',
+    retryable: true,
+    hint: 'Try again later, or check whether Garmin Connect changed its social profile response format.'
+  });
 }
 
 function omitUndefined(
