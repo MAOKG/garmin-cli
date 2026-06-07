@@ -1,3 +1,4 @@
+import { AppError } from '../errors/app-error.js';
 import type { ActivitySummary, DailySummary } from './types.js';
 
 type RawRecord = Record<string, unknown>;
@@ -23,7 +24,7 @@ export function normalizeActivity(raw: unknown): ActivitySummary {
   const activityType = asRecord(record.activityType);
 
   return withoutUndefined({
-    id: stringValue(record.activityId),
+    id: activityId(record.activityId),
     name: stringField(record, 'activityName'),
     type: stringField(activityType, 'typeKey'),
     startTimeLocal: stringField(record, 'startTimeLocal'),
@@ -46,10 +47,20 @@ function stringField(record: RawRecord, field: string): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function stringValue(value: unknown): string {
-  return typeof value === 'string' || typeof value === 'number'
-    ? String(value)
-    : '';
+function activityId(value: unknown): string {
+  if (typeof value === 'string' && value.length > 0) {
+    return value;
+  }
+
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+
+  throw new AppError({
+    code: 'DATA_UNAVAILABLE',
+    message: 'Garmin activity payload is missing a valid activityId.',
+    retryable: true
+  });
 }
 
 function numberField(record: RawRecord, field: string): number | undefined {
