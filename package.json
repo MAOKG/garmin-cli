@@ -17,6 +17,7 @@
     "format:check": "prettier --check package.json tsconfig.json vitest.config.ts eslint.config.mjs .prettierrc.json src",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:live": "GARMIN_CLI_LIVE=1 tsx scripts/live-smoke.ts",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "verify": "yarn typecheck && yarn lint && yarn format:check && yarn test"
