@@ -1,0 +1,11 @@
+{
+  "activityId": 123,
+  "activityName": "Morning Run",
+  "activityType": { "typeKey": "running" },
+  "startTimeLocal": "2026-06-06 07:30:00",
+  "duration": 1800,
+  "distance": 5000,
+  "calories": 360,
+  "averageHR": 145,
+  "aerobicTrainingEffect": 3.1
+}
