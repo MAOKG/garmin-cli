@@ -22,6 +22,11 @@ export type ResolveTokenPathInput = {
   homeDir: string;
 };
 
+export type ResolvedTokenStoreConfig = {
+  tokenPath: string;
+  hardenDirectory: boolean;
+};
+
 export type TokenStore = {
   tokenPath: string;
   read(): Promise<StoredTokens | undefined>;
@@ -30,24 +35,44 @@ export type TokenStore = {
 };
 
 export function resolveTokenPath(input: ResolveTokenPathInput): string {
+  return resolveTokenStoreConfig(input).tokenPath;
+}
+
+export function resolveTokenStoreConfig(
+  input: ResolveTokenPathInput
+): ResolvedTokenStoreConfig {
   const configuredTokenPath = input.env.GARMIN_CLI_TOKEN_FILE;
   if (configuredTokenPath !== undefined && configuredTokenPath !== '') {
-    return configuredTokenPath;
+    return {
+      tokenPath: configuredTokenPath,
+      hardenDirectory: false
+    };
   }
 
   const configHome = input.env.XDG_CONFIG_HOME;
   if (configHome !== undefined && configHome !== '') {
-    return join(configHome, 'garmin-cli', 'tokens.json');
+    return {
+      tokenPath: join(configHome, 'garmin-cli', 'tokens.json'),
+      hardenDirectory: true
+    };
   }
 
   if (input.homeDir === '') {
     throw new Error('homeDir is required to resolve token path');
   }
 
-  return join(input.homeDir, '.config', 'garmin-cli', 'tokens.json');
+  return {
+    tokenPath: join(input.homeDir, '.config', 'garmin-cli', 'tokens.json'),
+    hardenDirectory: true
+  };
 }
 
-export function createTokenStore(input: { tokenPath: string }): TokenStore {
+export function createTokenStore(input: {
+  tokenPath: string;
+  hardenDirectory?: boolean;
+}): TokenStore {
+  const hardenDirectory = input.hardenDirectory ?? true;
+
   return {
     tokenPath: input.tokenPath,
     async read() {
@@ -64,7 +89,7 @@ export function createTokenStore(input: { tokenPath: string }): TokenStore {
     },
     async write(tokens) {
       const dir = dirname(input.tokenPath);
-      await ensureTokenDirectory(dir);
+      await ensureTokenDirectory(dir, { hardenDirectory });
 
       const tempPath = join(
         dir,
@@ -99,7 +124,10 @@ export function createTokenStore(input: { tokenPath: string }): TokenStore {
   };
 }
 
-async function ensureTokenDirectory(dir: string): Promise<void> {
+async function ensureTokenDirectory(
+  dir: string,
+  input: { hardenDirectory: boolean }
+): Promise<void> {
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
   } catch (error) {
@@ -115,7 +143,9 @@ async function ensureTokenDirectory(dir: string): Promise<void> {
     );
   }
 
-  await chmod(dir, 0o700);
+  if (input.hardenDirectory) {
+    await chmod(dir, 0o700);
+  }
 }
 
 function parseStoredTokens(content: string): StoredTokens {

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   createTokenStore,
+  resolveTokenStoreConfig,
   resolveTokenPath
 } from '../../src/token-store/token-store.js';
 
@@ -29,6 +30,21 @@ describe('token store', () => {
     expect(tokenPath).toBe('/tmp/custom-garmin-token.json');
   });
 
+  it('marks GARMIN_CLI_TOKEN_FILE paths as custom paths without directory hardening', () => {
+    const config = resolveTokenStoreConfig({
+      env: {
+        GARMIN_CLI_TOKEN_FILE: '/tmp/custom-garmin-token.json',
+        XDG_CONFIG_HOME: '/tmp/xdg'
+      },
+      homeDir: '/home/example'
+    });
+
+    expect(config).toEqual({
+      tokenPath: '/tmp/custom-garmin-token.json',
+      hardenDirectory: false
+    });
+  });
+
   it('uses XDG config default', () => {
     const tokenPath = resolveTokenPath({
       env: { XDG_CONFIG_HOME: '/tmp/xdg' },
@@ -38,10 +54,31 @@ describe('token store', () => {
     expect(tokenPath).toBe('/tmp/xdg/garmin-cli/tokens.json');
   });
 
+  it('marks XDG config paths as app-owned paths with directory hardening', () => {
+    const config = resolveTokenStoreConfig({
+      env: { XDG_CONFIG_HOME: '/tmp/xdg' },
+      homeDir: '/home/example'
+    });
+
+    expect(config).toEqual({
+      tokenPath: '/tmp/xdg/garmin-cli/tokens.json',
+      hardenDirectory: true
+    });
+  });
+
   it('uses home .config default when XDG_CONFIG_HOME is absent', () => {
     const tokenPath = resolveTokenPath({ env: {}, homeDir: '/home/example' });
 
     expect(tokenPath).toBe('/home/example/.config/garmin-cli/tokens.json');
+  });
+
+  it('marks home config paths as app-owned paths with directory hardening', () => {
+    const config = resolveTokenStoreConfig({ env: {}, homeDir: '/home/example' });
+
+    expect(config).toEqual({
+      tokenPath: '/home/example/.config/garmin-cli/tokens.json',
+      hardenDirectory: true
+    });
   });
 
   it('ignores empty env var overrides', () => {
@@ -82,7 +119,7 @@ describe('token store', () => {
     const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
     await chmod(dir, 0o755);
     const tokenFile = join(dir, 'tokens.json');
-    const store = createTokenStore({ tokenPath: tokenFile });
+    const store = createTokenStore({ tokenPath: tokenFile, hardenDirectory: true });
 
     await store.write({
       accessToken: 'access',
@@ -99,6 +136,20 @@ describe('token store', () => {
       refreshToken: 'refresh',
       clientId: 'client'
     });
+  });
+
+  it('keeps custom override parent permissions while securing the token file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
+    await chmod(dir, 0o755);
+    const tokenFile = join(dir, 'tokens.json');
+    const store = createTokenStore({ tokenPath: tokenFile, hardenDirectory: false });
+
+    await store.write({ accessToken: 'access' });
+
+    const dirStat = await stat(dir);
+    const fileStat = await stat(tokenFile);
+    expect(dirStat.mode & 0o777).toBe(0o755);
+    expect(fileStat.mode & 0o777).toBe(0o600);
   });
 
   it('replaces an existing loose token file with owner-only permissions', async () => {
