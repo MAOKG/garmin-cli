@@ -1,4 +1,13 @@
-import { chmod, mkdir, open, readFile, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 export type StoredTokens = {
@@ -31,6 +40,10 @@ export function resolveTokenPath(input: ResolveTokenPathInput): string {
     return join(configHome, 'garmin-cli', 'tokens.json');
   }
 
+  if (input.homeDir === '') {
+    throw new Error('homeDir is required to resolve token path');
+  }
+
   return join(input.homeDir, '.config', 'garmin-cli', 'tokens.json');
 }
 
@@ -39,9 +52,8 @@ export function createTokenStore(input: { tokenPath: string }): TokenStore {
     tokenPath: input.tokenPath,
     async read() {
       try {
-        return JSON.parse(
-          await readFile(input.tokenPath, 'utf8')
-        ) as StoredTokens;
+        const content = await readFile(input.tokenPath, 'utf8');
+        return parseStoredTokens(content);
       } catch (error) {
         if (isFileMissingError(error)) {
           return undefined;
@@ -52,15 +64,33 @@ export function createTokenStore(input: { tokenPath: string }): TokenStore {
     },
     async write(tokens) {
       const dir = dirname(input.tokenPath);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      await chmod(dir, 0o700);
+      await ensureTokenDirectory(dir);
 
-      const file = await open(input.tokenPath, 'w', 0o600);
+      const tempPath = join(
+        dir,
+        `.tokens-${process.pid}-${Date.now()}-${randomUUID()}.tmp`
+      );
+      let tempCreated = false;
+      let renamed = false;
       try {
-        await file.writeFile(`${JSON.stringify(tokens, null, 2)}\n`, 'utf8');
-        await file.chmod(0o600);
+        const file = await open(tempPath, 'wx', 0o600);
+        tempCreated = true;
+        try {
+          await file.writeFile(
+            `${JSON.stringify(normalizeStoredTokens(tokens), null, 2)}\n`,
+            'utf8'
+          );
+          await file.chmod(0o600);
+        } finally {
+          await file.close();
+        }
+
+        await rename(tempPath, input.tokenPath);
+        renamed = true;
       } finally {
-        await file.close();
+        if (tempCreated && !renamed) {
+          await rm(tempPath, { force: true });
+        }
       }
     },
     async delete() {
@@ -69,6 +99,98 @@ export function createTokenStore(input: { tokenPath: string }): TokenStore {
   };
 }
 
+async function ensureTokenDirectory(dir: string): Promise<void> {
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    if (!isFileExistsError(error)) {
+      throw error;
+    }
+  }
+
+  const dirStat = await lstat(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error(
+      `Token directory must be a directory and not a symlink: ${dir}`
+    );
+  }
+
+  await chmod(dir, 0o700);
+}
+
+function parseStoredTokens(content: string): StoredTokens {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch (error) {
+    throw new Error('Invalid token file: expected valid JSON', {
+      cause: error
+    });
+  }
+
+  return normalizeStoredTokens(parsed);
+}
+
+function normalizeStoredTokens(value: unknown): StoredTokens {
+  if (!isRecord(value)) {
+    throw new Error('Invalid token file: expected token object');
+  }
+
+  const allowedKeys = new Set([
+    'accessToken',
+    'refreshToken',
+    'clientId',
+    'expiresAt'
+  ]);
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) {
+      throw new Error(`Invalid token file: unexpected field ${key}`);
+    }
+  }
+
+  if (typeof value.accessToken !== 'string') {
+    throw new Error('Invalid token file: accessToken must be a string');
+  }
+
+  const tokens: StoredTokens = {
+    accessToken: value.accessToken
+  };
+
+  if ('refreshToken' in value) {
+    if (typeof value.refreshToken !== 'string') {
+      throw new Error('Invalid token file: refreshToken must be a string');
+    }
+
+    tokens.refreshToken = value.refreshToken;
+  }
+
+  if ('clientId' in value) {
+    if (typeof value.clientId !== 'string') {
+      throw new Error('Invalid token file: clientId must be a string');
+    }
+
+    tokens.clientId = value.clientId;
+  }
+
+  if ('expiresAt' in value) {
+    if (typeof value.expiresAt !== 'string') {
+      throw new Error('Invalid token file: expiresAt must be a string');
+    }
+
+    tokens.expiresAt = value.expiresAt;
+  }
+
+  return tokens;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function isFileMissingError(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+function isFileExistsError(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'EEXIST';
 }

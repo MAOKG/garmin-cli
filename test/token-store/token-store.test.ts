@@ -1,8 +1,20 @@
-import { chmod, mkdtemp, stat } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createTokenStore, resolveTokenPath } from '../../src/token-store/token-store.js';
+import {
+  createTokenStore,
+  resolveTokenPath
+} from '../../src/token-store/token-store.js';
 
 describe('token store', () => {
   it('uses GARMIN_CLI_TOKEN_FILE before XDG_CONFIG_HOME', () => {
@@ -32,13 +44,51 @@ describe('token store', () => {
     expect(tokenPath).toBe('/home/example/.config/garmin-cli/tokens.json');
   });
 
+  it('ignores empty env var overrides', () => {
+    expect(
+      resolveTokenPath({
+        env: {
+          GARMIN_CLI_TOKEN_FILE: '',
+          XDG_CONFIG_HOME: '/tmp/xdg'
+        },
+        homeDir: '/home/example'
+      })
+    ).toBe('/tmp/xdg/garmin-cli/tokens.json');
+
+    expect(
+      resolveTokenPath({
+        env: {
+          GARMIN_CLI_TOKEN_FILE: '',
+          XDG_CONFIG_HOME: ''
+        },
+        homeDir: '/home/example'
+      })
+    ).toBe('/home/example/.config/garmin-cli/tokens.json');
+  });
+
+  it('rejects empty fallback homeDir', () => {
+    expect(() =>
+      resolveTokenPath({
+        env: {
+          GARMIN_CLI_TOKEN_FILE: '',
+          XDG_CONFIG_HOME: ''
+        },
+        homeDir: ''
+      })
+    ).toThrow(/homeDir is required/);
+  });
+
   it('writes token file and directory with owner-only permissions', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
     await chmod(dir, 0o755);
     const tokenFile = join(dir, 'tokens.json');
     const store = createTokenStore({ tokenPath: tokenFile });
 
-    await store.write({ accessToken: 'access', refreshToken: 'refresh', clientId: 'client' });
+    await store.write({
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      clientId: 'client'
+    });
 
     const dirStat = await stat(dir);
     const fileStat = await stat(tokenFile);
@@ -49,6 +99,61 @@ describe('token store', () => {
       refreshToken: 'refresh',
       clientId: 'client'
     });
+  });
+
+  it('replaces an existing loose token file with owner-only permissions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
+    const tokenFile = join(dir, 'tokens.json');
+    const store = createTokenStore({ tokenPath: tokenFile });
+    await writeFile(tokenFile, '{"accessToken":"old"}\n', 'utf8');
+    await chmod(tokenFile, 0o644);
+
+    await store.write({ accessToken: 'new' });
+
+    const fileStat = await stat(tokenFile);
+    expect(fileStat.mode & 0o777).toBe(0o600);
+    await expect(store.read()).resolves.toEqual({ accessToken: 'new' });
+  });
+
+  it('replaces a symlink token path without writing through to the target', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
+    const tokenFile = join(dir, 'tokens.json');
+    const symlinkTarget = join(dir, 'target.json');
+    const store = createTokenStore({ tokenPath: tokenFile });
+    await writeFile(symlinkTarget, '{"accessToken":"target"}\n', 'utf8');
+    await symlink(symlinkTarget, tokenFile);
+
+    await store.write({ accessToken: 'new' });
+
+    await expect(readFile(symlinkTarget, 'utf8')).resolves.toBe(
+      '{"accessToken":"target"}\n'
+    );
+    const tokenStat = await lstat(tokenFile);
+    expect(tokenStat.isSymbolicLink()).toBe(false);
+    expect(tokenStat.mode & 0o777).toBe(0o600);
+    await expect(store.read()).resolves.toEqual({ accessToken: 'new' });
+  });
+
+  it('rejects token paths inside symlinked parent directories', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
+    const realDir = join(dir, 'real');
+    const linkDir = join(dir, 'link');
+    await mkdir(realDir);
+    await symlink(realDir, linkDir);
+    const store = createTokenStore({ tokenPath: join(linkDir, 'tokens.json') });
+
+    await expect(store.write({ accessToken: 'new' })).rejects.toThrow(
+      /Token directory/
+    );
+  });
+
+  it('rejects invalid token file shape', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'garmin-cli-test-'));
+    const tokenFile = join(dir, 'tokens.json');
+    const store = createTokenStore({ tokenPath: tokenFile });
+    await writeFile(tokenFile, '{"accessToken":123}\n', 'utf8');
+
+    await expect(store.read()).rejects.toThrow(/Invalid token file/);
   });
 
   it('returns undefined for missing token file and can delete idempotently', async () => {
